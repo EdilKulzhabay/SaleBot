@@ -1,0 +1,418 @@
+import pkg from 'whatsapp-web.js';
+const { Client, LocalAuth, MessageMedia } = pkg;
+import qrcode from 'qrcode-terminal';
+import dotenv from 'dotenv';
+import OpenAI from 'openai';
+import mongoose from 'mongoose';
+import { buildPrompt } from './prompt.js';
+import ClientModel from './models/Client.js';
+import { findAnswer, getKnowledgeBaseContext } from './knowledgeBase.js';
+
+// Загружаем переменные окружения
+dotenv.config();
+
+// Инициализация OpenAI
+const openai = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY
+});
+
+// ID группы для отправки файлов (получите его после запуска бота)
+const GROUP_ID = process.env.GROUP_ID || null;
+
+// Подключение к MongoDB
+const connectDB = async () => {
+  try {
+    const mongoURI = process.env.MONGODB_URI || 'mongodb://localhost:27017/whatsapp-bot';
+    await mongoose.connect(mongoURI);
+    console.log('✅ Подключено к MongoDB');
+  } catch (error) {
+    console.error('❌ Ошибка подключения к MongoDB:', error);
+    process.exit(1);
+  }
+};
+
+// Инициализация WhatsApp клиента
+const client = new Client({
+  authStrategy: new LocalAuth({
+    dataPath: './.wwebjs_auth'
+  }),
+  puppeteer: {
+    headless: true,
+    timeout: 60000, // Увеличиваем таймаут до 60 секунд
+    args: [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage',
+      '--disable-accelerated-2d-canvas',
+      '--no-first-run',
+      '--no-zygote',
+      '--disable-gpu',
+      '--disable-setuid-sandbox',
+      '--disable-web-security',
+      '--disable-features=IsolateOrigins,site-per-process'
+    ],
+    // Пытаемся использовать системный Chrome, если доступен
+    executablePath: process.env.CHROME_PATH || undefined
+  }
+});
+
+// Генерация QR кода для авторизации
+client.on('qr', (qr) => {
+  console.log('📱 Отсканируйте QR код для подключения к WhatsApp:');
+  qrcode.generate(qr, { small: true });
+});
+
+// Успешная авторизация
+client.on('ready', () => {
+  console.log('✅ WhatsApp бот успешно подключен!');
+  if (GROUP_ID) {
+    console.log(` group ID: ${GROUP_ID}`);
+  } else {
+    console.log('⚠️  GROUP_ID не установлен. Файлы не будут отправляться в группу.');
+  }
+});
+
+// Обработка ошибок авторизации
+client.on('auth_failure', (msg) => {
+  console.error('❌ Ошибка авторизации:', msg);
+});
+
+// Обработка отключения
+client.on('disconnected', (reason) => {
+  console.log('⚠️  Бот отключен:', reason);
+});
+
+// Определение языка сообщения
+function detectLanguage(text) {
+  // Казахские специфические буквы
+  const kazakhLetters = /[әғқңөүұһіӘҒҚҢӨҮҰҺІ]/;
+  // Русские буквы
+  const russianLetters = /[а-яёА-ЯЁ]/;
+  
+  const hasKazakh = kazakhLetters.test(text);
+  const hasRussian = russianLetters.test(text);
+  
+  // Если есть казахские буквы - казахский
+  if (hasKazakh) {
+    return 'kz';
+  }
+  // Если есть русские буквы - русский
+  if (hasRussian) {
+    return 'ru';
+  }
+  // По умолчанию казахский
+  return 'kz';
+}
+
+// Получение или создание клиента в БД
+async function getOrCreateClient(chatId, language = null) {
+  try {
+    let client = await ClientModel.findOne({ chatId });
+    
+    if (!client) {
+      // Если язык не указан, определяем по умолчанию казахский
+      const defaultLanguage = language || 'kz';
+      client = new ClientModel({ chatId, history: [], language: defaultLanguage });
+      await client.save();
+      console.log(`📝 Создан новый клиент: ${chatId} (язык: ${defaultLanguage})`);
+    } else if (language && client.language !== language) {
+      // Обновляем язык, если он изменился
+      client.language = language;
+      await client.save();
+      console.log(`🌐 Язык клиента ${chatId} обновлен: ${language}`);
+    }
+    
+    return client;
+  } catch (error) {
+    console.error('Ошибка при работе с клиентом в БД:', error);
+    throw error;
+  }
+}
+
+// Получение ответа (сначала проверяем локальную базу, потом GPT)
+async function getResponse(userMessage, chatId) {
+  try {
+    // Определяем язык сообщения
+    const detectedLanguage = detectLanguage(userMessage);
+    
+    // Получаем или создаем клиента в БД с сохранением языка
+    const client = await getOrCreateClient(chatId, detectedLanguage);
+    
+    // Используем сохраненный язык клиента (или определенный, если язык еще не сохранен)
+    const clientLanguage = client.language || detectedLanguage;
+    
+    // Сначала проверяем локальную базу знаний с учетом языка клиента
+    const localAnswer = findAnswer(userMessage, clientLanguage);
+    
+    if (localAnswer) {
+      console.log(`✅ Ответ найден в локальной базе знаний (язык: ${clientLanguage})`);
+      
+      // Сохраняем в историю
+      await client.addToHistory(userMessage, localAnswer);
+      
+      return localAnswer;
+    }
+
+    // Если ответ не найден локально, обращаемся к GPT
+    console.log(`🤖 Обращение к GPT... (язык: ${clientLanguage})`);
+    return await getGPTResponse(userMessage, chatId, clientLanguage);
+    
+  } catch (error) {
+    console.error('Ошибка при получении ответа:', error);
+    const language = detectLanguage(userMessage);
+    if (language === 'ru') {
+      return 'Извините, произошла ошибка при обработке вашего запроса. Попробуйте позже.';
+    }
+    return 'Кешіріңіз, сұрағыңызды өңдеу кезінде қате пайда болды. Кейінірек қайталап көріңіз.';
+  }
+}
+
+// Получение ответа от GPT
+async function getGPTResponse(userMessage, chatId, language = 'kz') {
+  try {
+    // Получаем или создаем клиента в БД
+    const client = await getOrCreateClient(chatId, language);
+    
+    // Используем сохраненный язык клиента
+    const clientLanguage = client.language || language;
+    
+    // Получаем историю разговора
+    const history = client.getHistoryForGPT();
+    
+    // Получаем контекст из базы знаний для GPT
+    const knowledgeContext = getKnowledgeBaseContext(clientLanguage);
+    
+    // Формируем сообщения для OpenAI API
+    const messages = [
+      {
+        role: 'system',
+        content: buildPrompt('', [], clientLanguage) + knowledgeContext
+      },
+      ...history.slice(-5), // Берем последние 5 сообщений для контекста
+      {
+        role: 'user',
+        content: userMessage
+      }
+    ];
+
+    // Запрос к OpenAI
+    const completion = await openai.chat.completions.create({
+      model: process.env.GPT_MODEL || 'gpt-3.5-turbo',
+      messages: messages,
+      temperature: 0.7,
+      max_tokens: 500
+    });
+
+    const response = completion.choices[0].message.content;
+
+    // Сохраняем в историю через метод модели
+    await client.addToHistory(userMessage, response);
+
+    return response;
+  } catch (error) {
+    console.error('Ошибка при обращении к GPT:', error);
+    return 'Извините, произошла ошибка при обработке вашего запроса. Попробуйте позже.';
+  }
+}
+
+// Отправка файла в группу
+async function sendFileToGroup(media, chatId, fileName) {
+  if (!GROUP_ID) {
+    console.log('⚠️  GROUP_ID не установлен, файл не отправлен в группу');
+    return;
+  }
+
+  try {
+    const groupChat = await client.getChatById(GROUP_ID);
+    
+    // Создаем ссылку на чат клиента
+    // Формат: https://wa.me/номер или используем chatId напрямую
+    // chatId обычно имеет формат: номер@c.us
+    const phoneNumber = chatId.split('@')[0];
+    const chatLink = `https://wa.me/${phoneNumber}`;
+    
+    const message = `📎 Файл от клиента\n📄 Имя файла: ${fileName}\n💬 Чат: ${chatLink}`;
+    
+    await groupChat.sendMessage(message);
+    await groupChat.sendMessage(media);
+    
+    console.log(`✅ Файл отправлен в группу от ${chatId}`);
+  } catch (error) {
+    console.error('Ошибка при отправке файла в группу:', error);
+  }
+}
+
+client.on('message_create', async (message) => {
+  if (message.fromMe) {
+    const chatId = message.to;
+    const thumbsUpEmojis = ['👍', '👍🏻', '👍🏼', '👍🏽', '👍🏾', '👍🏿'];
+    try {
+        if (thumbsUpEmojis.includes(message.body.trim())) {
+            let client = await ClientModel.findOne({ chatId });
+            if (client) {
+                client.status = !client.status;
+                await client.save();
+            } else {
+                client = new ClientModel({ chatId, status: true });
+                await client.save();
+            }
+        }
+    } catch (error) {
+        console.error("Ошибка при обработке message_create:", error);
+    }
+  }
+});
+
+// Обработка входящих сообщений
+client.on('message', async (message) => {
+  try {
+    const chat = await message.getChat();
+    // Используем message.from для получения chatId
+    const chatId = message.from;
+
+    const candidateClient = await ClientModel.findOne({ chatId });
+    if (candidateClient && candidateClient.status) {
+      return;
+    }
+
+    if (message.body.toLowerCase().includes('restart')) {
+      await ClientModel.deleteOne({ chatId });
+      console.log('✅ История сообщений очищена');
+      return;
+    }
+    
+    // Если сообщение из группы, выводим ID группы для настройки
+    if (chat.isGroup) {
+      console.log(`\n📌 ID группы: ${chat.id._serialized}`);
+      console.log(`   Название группы: ${chat.name}`);
+      console.log(`   Скопируйте ID группы в .env файл как GROUP_ID\n`);
+      return;
+    }
+
+    // Проверяем, есть ли медиа (файл, изображение, видео и т.д.)
+    if (message.hasMedia) {
+      console.log(`📎 Получен файл от ${chatId}`);
+      
+      try {
+        const media = await message.downloadMedia();
+        const fileName = message.body || `file_${Date.now()}`;
+        
+        // Отправляем файл в группу с ссылкой на чат
+        await sendFileToGroup(media, chatId, fileName);
+        
+        // Отмечаем, что клиент отправил файл
+        const client = await getOrCreateClient(chatId);
+        client.hasSentFile = true;
+        await client.save();
+        
+        // Отправляем подтверждение клиенту
+        await message.reply('✅ Ваш файл получен и передан в службу поддержки. Мы свяжемся с вами в ближайшее время!');
+      } catch (error) {
+        console.error('Ошибка при обработке медиа:', error);
+        await message.reply('❌ Произошла ошибка при обработке вашего файла. Попробуйте отправить его еще раз.');
+      }
+      return;
+    }
+
+    // Обрабатываем текстовые сообщения
+    const userMessage = message.body.trim();
+    
+    // Игнорируем пустые сообщения
+    if (!userMessage) {
+      return;
+    }
+
+    // Проверяем, написал ли клиент "оплатил" или похожие слова
+    const paymentKeywords = ['оплатил', 'төледім', 'оплата', 'төлем', 'төледі', 'оплатила', 'перевел', 'перевела'];
+    const isPaymentMessage = paymentKeywords.some(keyword => 
+      userMessage.toLowerCase().includes(keyword.toLowerCase())
+    );
+
+    if (isPaymentMessage) {
+      // Определяем язык сообщения
+      const detectedLanguage = detectLanguage(userMessage);
+      
+      // Получаем информацию о клиенте с сохранением языка
+      const clientData = await getOrCreateClient(chatId, detectedLanguage);
+      
+      // Используем сохраненный язык клиента
+      const clientLanguage = clientData.language || detectedLanguage;
+      
+      if (!clientData.hasSentFile) {
+        // Клиент написал "оплатил", но не отправил файл - просим файл
+        const requestFileMessage = clientLanguage === 'ru' 
+          ? 'Спасибо! Пожалуйста, отправьте чек (скриншот) оплаты для проверки 🥰'
+          : 'Рахмет! Төлем чекін (скриншот) жіберіңізші, тексерейік 🥰';
+        await client.sendMessage(chatId, requestFileMessage);
+        
+        // Сохраняем в историю
+        await clientData.addToHistory(userMessage, requestFileMessage);
+        
+        console.log(`📋 Запрошен файл от ${chatId} (написал "оплатил" без файла, язык: ${clientLanguage})`);
+        return;
+      } else {
+        // Клиент уже отправил файл и написал "оплатил" - говорим что менеджер свяжется
+        const managerWillContactMessage = clientLanguage === 'ru'
+          ? 'Спасибо! Мы проверяем ваш платеж. Менеджер свяжется с вами в ближайшее время 🥰'
+          : 'Рахмет! Төлеміңізді тексеріп жатырмыз. Жақын арада менеджер сізбен байланысады 🥰';
+        await client.sendMessage(chatId, managerWillContactMessage);
+        
+        // Сохраняем в историю
+        await clientData.addToHistory(userMessage, managerWillContactMessage);
+        
+        console.log(`✅ Подтверждена оплата от ${chatId} (файл уже был отправлен, язык: ${clientLanguage})`);
+        return;
+      }
+    }
+
+    // console.log(`💬 Сообщение от ${contact.pushname || contact.number} (${chatId}): ${userMessage}`);
+
+    // Получаем ответ (сначала проверяем локальную базу, потом GPT)
+    const response = await getResponse(userMessage, chatId);
+    
+    // Отправляем ответ клиенту
+    await client.sendMessage(chatId, response);
+    
+    console.log(`✅ Ответ отправлен: ${response.substring(0, 50)}...`);
+    
+  } catch (error) {
+    console.error('Ошибка при обработке сообщения:', error);
+    try {
+      await message.reply('❌ Произошла ошибка. Попробуйте позже.');
+    } catch (replyError) {
+      console.error('Ошибка при отправке сообщения об ошибке:', replyError);
+    }
+  }
+});
+
+// Обработка ошибок
+client.on('error', (error) => {
+  console.error('Ошибка клиента WhatsApp:', error);
+});
+
+// Запуск бота
+async function startBot() {
+  try {
+    // Сначала подключаемся к MongoDB
+    await connectDB();
+    
+    // Затем инициализируем WhatsApp клиента
+    console.log('🚀 Запуск WhatsApp бота...');
+    client.initialize();
+  } catch (error) {
+    console.error('❌ Ошибка при запуске бота:', error);
+    process.exit(1);
+  }
+}
+
+startBot();
+
+// Обработка завершения процесса
+process.on('SIGINT', async () => {
+  console.log('\n⏹️  Остановка бота...');
+  await client.destroy();
+  await mongoose.connection.close();
+  console.log('✅ Соединение с MongoDB закрыто');
+  process.exit(0);
+});
+
