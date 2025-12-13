@@ -342,7 +342,10 @@ client.on('message', async (message) => {
     
     const chat = await message.getChat();
     // Используем chat.id._serialized для получения правильного chatId
-    const chatId = chat.name.replace(/\D/g, '');
+    let chatId = chat.name.replace(/\D/g, '');
+    if (chatId.trim().length === 0) {
+      chatId = chat.name;
+    }
 
     const candidateClient = await ClientModel.findOne({ chatId });
     if (candidateClient && candidateClient.status) {
