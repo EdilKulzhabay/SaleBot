@@ -9,7 +9,7 @@ const messageSchema = new mongoose.Schema({
   },
   phone: {
     type: String,
-    required: true
+    required: false
   },
   content: {
     type: String,
@@ -28,6 +28,10 @@ const clientSchema = new mongoose.Schema({
     required: true,
     unique: true,
     index: true
+  },
+  phone: {
+    type: String,
+    required: false
   },
   history: {
     type: [messageSchema],
@@ -50,10 +54,11 @@ const clientSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 // Метод для добавления сообщений в историю (автоматически ограничивает до 10)
-clientSchema.methods.addToHistory = function(userMessage, assistantMessage) {
+clientSchema.methods.addToHistory = function(userMessage, assistantMessage, phone = null) {
+  const userPhone = phone || this.phone || null;
   this.history.push(
-    { role: 'user', content: userMessage },
-    { role: 'assistant', content: assistantMessage }
+    { role: 'user', content: userMessage, phone: userPhone },
+    { role: 'assistant', content: assistantMessage, phone: userPhone }
   );
   
   // Ограничиваем историю последними 10 сообщениями

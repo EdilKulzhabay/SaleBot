@@ -183,12 +183,20 @@ async function getOrCreateClient(chatId, language = null, phone = null) {
       const defaultLanguage = language || 'kz';
       client = new ClientModel({ chatId, history: [], language: defaultLanguage, phone: phone });
       await client.save();
-      console.log(`📝 Создан новый клиент: ${chatId} (язык: ${defaultLanguage})`);
-    } else if (language && client.language !== language) {
+      console.log(`📝 Создан новый клиент: ${chatId} (язык: ${defaultLanguage}, phone: ${phone || 'не указан'})`);
+    } else {
       // Обновляем язык, если он изменился
-      client.language = language;
-      await client.save();
-      console.log(`🌐 Язык клиента ${chatId} обновлен: ${language}`);
+      if (language && client.language !== language) {
+        client.language = language;
+        await client.save();
+        console.log(`🌐 Язык клиента ${chatId} обновлен: ${language}`);
+      }
+      // Обновляем phone, если он передан и отличается от сохраненного
+      if (phone && client.phone !== phone) {
+        client.phone = phone;
+        await client.save();
+        console.log(`📱 Phone клиента ${chatId} обновлен: ${phone}`);
+      }
     }
     
     return client;
@@ -199,16 +207,19 @@ async function getOrCreateClient(chatId, language = null, phone = null) {
 }
 
 // Получение ответа (сначала проверяем локальную базу, потом GPT)
-async function getResponse(userMessage, chatId) {
+async function getResponse(userMessage, chatId, phone = null) {
   try {
     // Определяем язык сообщения
     const detectedLanguage = detectLanguage(userMessage);
     
     // Получаем или создаем клиента в БД с сохранением языка
-    const client = await getOrCreateClient(chatId, detectedLanguage);
+    const client = await getOrCreateClient(chatId, detectedLanguage, phone);
     
     // Используем сохраненный язык клиента (или определенный, если язык еще не сохранен)
     const clientLanguage = client.language || detectedLanguage;
+    
+    // Используем сохраненный phone клиента
+    const clientPhone = client.phone || phone;
     
     // Сначала проверяем локальную базу знаний с учетом языка клиента
     const localAnswer = findAnswer(userMessage, clientLanguage);
@@ -216,15 +227,15 @@ async function getResponse(userMessage, chatId) {
     if (localAnswer) {
       console.log(`✅ Ответ найден в локальной базе знаний (язык: ${clientLanguage})`);
       
-      // Сохраняем в историю
-      await client.addToHistory(userMessage, localAnswer);
+      // Сохраняем в историю с phone
+      await client.addToHistory(userMessage, localAnswer, clientPhone);
       
       return localAnswer;
     }
 
     // Если ответ не найден локально, обращаемся к GPT
     console.log(`🤖 Обращение к GPT... (язык: ${clientLanguage})`);
-    return await getGPTResponse(userMessage, chatId, clientLanguage);
+    return await getGPTResponse(userMessage, chatId, clientLanguage, clientPhone);
     
   } catch (error) {
     console.error('Ошибка при получении ответа:', error);
@@ -237,13 +248,16 @@ async function getResponse(userMessage, chatId) {
 }
 
 // Получение ответа от GPT
-async function getGPTResponse(userMessage, chatId, language = 'kz') {
+async function getGPTResponse(userMessage, chatId, language = 'kz', phone = null) {
   try {
     // Получаем или создаем клиента в БД
-    const client = await getOrCreateClient(chatId, language);
+    const client = await getOrCreateClient(chatId, language, phone);
     
     // Используем сохраненный язык клиента
     const clientLanguage = client.language || language;
+    
+    // Используем сохраненный phone клиента
+    const clientPhone = client.phone || phone;
     
     // Получаем историю разговора
     const history = client.getHistoryForGPT();
@@ -277,8 +291,8 @@ async function getGPTResponse(userMessage, chatId, language = 'kz') {
     // Очищаем ответ от markdown-форматирования
     response = cleanMarkdownLinks(response);
 
-    // Сохраняем в историю через метод модели
-    await client.addToHistory(userMessage, response);
+    // Сохраняем в историю через метод модели с phone
+    await client.addToHistory(userMessage, response, clientPhone);
 
     return response;
   } catch (error) {
@@ -288,7 +302,7 @@ async function getGPTResponse(userMessage, chatId, language = 'kz') {
 }
 
 // Отправка файла в группу
-async function sendFileToGroup(media, chatId, fileName) {
+async function sendFileToGroup(media, chatId, fileName, phone = null) {
   if (!GROUP_ID) {
     console.log('⚠️  GROUP_ID не установлен, файл не отправлен в группу');
     return;
@@ -297,10 +311,19 @@ async function sendFileToGroup(media, chatId, fileName) {
   try {
     const groupChat = await client.getChatById(GROUP_ID);
     
+    // Получаем phone из клиента, если не передан
+    let phoneNumber = phone;
+    if (!phoneNumber) {
+      const clientData = await ClientModel.findOne({ chatId });
+      if (clientData && clientData.phone) {
+        phoneNumber = clientData.phone;
+      } else {
+        // Fallback: извлекаем номер из chatId
+        phoneNumber = chatId.split('@')[0];
+      }
+    }
+    
     // Создаем ссылку на чат клиента
-    // Формат: https://wa.me/номер или используем chatId напрямую
-    // chatId обычно имеет формат: номер@c.us
-    const phoneNumber = chatId.split('@')[0];
     const chatLink = `https://wa.me/${phoneNumber}`;
     
     const message = `📎 Файл от клиента\n📄 Имя файла: ${fileName}\n💬 Чат: ${chatLink}`;
@@ -308,7 +331,7 @@ async function sendFileToGroup(media, chatId, fileName) {
     await groupChat.sendMessage(message);
     await groupChat.sendMessage(media);
     
-    console.log(`✅ Файл отправлен в группу от ${chatId}`);
+    console.log(`✅ Файл отправлен в группу от ${chatId} (phone: ${phoneNumber})`);
   } catch (error) {
     console.error('Ошибка при отправке файла в группу:', error);
   }
@@ -372,13 +395,15 @@ client.on('message', async (message) => {
         const media = await message.downloadMedia();
         const fileName = message.body || `file_${Date.now()}`;
         
-        // Отправляем файл в группу с ссылкой на чат
-        await sendFileToGroup(media, chatId, fileName);
+        // Получаем или создаем клиента для получения phone
+        const clientData = await getOrCreateClient(chatId, null, phone);
+        
+        // Отправляем файл в группу с ссылкой на чат (используя phone)
+        await sendFileToGroup(media, chatId, fileName, clientData.phone || phone);
         
         // Отмечаем, что клиент отправил файл
-        const client = await getOrCreateClient(chatId);
-        client.hasSentFile = true;
-        await client.save();
+        clientData.hasSentFile = true;
+        await clientData.save();
         
         // Отправляем подтверждение клиенту
         await message.reply('✅ Ваш файл получен и передан в службу поддержки. Мы свяжемся с вами в ближайшее время!');
@@ -421,8 +446,9 @@ client.on('message', async (message) => {
       
       await client.sendMessage(chatId, greetingMessage);
       
-      // Сохраняем в историю
-      await clientData.addToHistory(userMessage, greetingMessage);
+      // Сохраняем в историю с phone
+      const clientPhone = clientData.phone || phone;
+      await clientData.addToHistory(userMessage, greetingMessage, clientPhone);
       
       console.log(`👋 Приветствие от ${chatId} (язык: ${clientLanguage})`);
       return;
@@ -437,6 +463,7 @@ client.on('message', async (message) => {
     if (isPaymentMessage) {
       // Используем уже полученные данные клиента
       const clientLanguage = clientData.language || detectedLanguage;
+      const clientPhone = clientData.phone || phone;
       
       if (!clientData.hasSentFile) {
         // Клиент написал "оплатил", но не отправил файл - просим файл
@@ -445,8 +472,8 @@ client.on('message', async (message) => {
           : 'Рахмет! Төлем чекін (скриншот) жіберіңізші, тексерейік 🥰';
         await client.sendMessage(chatId, requestFileMessage);
         
-        // Сохраняем в историю
-        await clientData.addToHistory(userMessage, requestFileMessage);
+        // Сохраняем в историю с phone
+        await clientData.addToHistory(userMessage, requestFileMessage, clientPhone);
         
         console.log(`📋 Запрошен файл от ${chatId} (написал "оплатил" без файла, язык: ${clientLanguage})`);
         return;
@@ -457,8 +484,8 @@ client.on('message', async (message) => {
           : 'Рахмет! Төлеміңізді тексеріп жатырмыз. Жақын арада менеджер сізбен байланысады 🥰';
         await client.sendMessage(chatId, managerWillContactMessage);
         
-        // Сохраняем в историю
-        await clientData.addToHistory(userMessage, managerWillContactMessage);
+        // Сохраняем в историю с phone
+        await clientData.addToHistory(userMessage, managerWillContactMessage, clientPhone);
         
         console.log(`✅ Подтверждена оплата от ${chatId} (файл уже был отправлен, язык: ${clientLanguage})`);
         return;
@@ -467,8 +494,9 @@ client.on('message', async (message) => {
 
     // console.log(`💬 Сообщение от ${contact.pushname || contact.number} (${chatId}): ${userMessage}`);
 
-    // Получаем ответ (сначала проверяем локальную базу, потом GPT)
-    const response = await getResponse(userMessage, chatId);
+    // Получаем ответ (сначала проверяем локальную базу, потом GPT) с phone
+    const clientPhone = clientData.phone || phone;
+    const response = await getResponse(userMessage, chatId, clientPhone);
     
     // Отправляем ответ клиенту
     await client.sendMessage(chatId, response);
