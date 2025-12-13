@@ -369,6 +369,37 @@ client.on('message', async (message) => {
       return;
     }
 
+    // Определяем язык сообщения
+    const detectedLanguage = detectLanguage(userMessage);
+    
+    // Получаем или создаем клиента с сохранением языка
+    const clientData = await getOrCreateClient(chatId, detectedLanguage);
+    const clientLanguage = clientData.language || detectedLanguage;
+
+    // Проверяем приветствие - ОБЯЗАТЕЛЬНО отвечаем приветственным сообщением
+    const greetingKeywords = clientLanguage === 'ru' 
+      ? ['здравствуйте', 'привет', 'добрый день', 'доброе утро', 'добрый вечер', 'доброе']
+      : ['сәлем', 'сәлеметсіз', 'қайырлы', 'салем', 'салеметсіз', 'салеметсіз бе', 'салеметсізбе'];
+    
+    const isGreeting = greetingKeywords.some(keyword => 
+      userMessage.toLowerCase().includes(keyword.toLowerCase())
+    );
+
+    if (isGreeting) {
+      // Отвечаем приветственным сообщением
+      const greetingMessage = clientLanguage === 'ru'
+        ? 'Здравствуйте! Хит масло парфюм, в наличии в Алматы🥰 акционная цена только сегодня: 14.000тг'
+        : 'Сәлеметсіз бе?! Хит масло парфюм, Алматы қасында в наличии бар🥰 акция бағасымен тек бүгін: 14.000тг';
+      
+      await client.sendMessage(chatId, greetingMessage);
+      
+      // Сохраняем в историю
+      await clientData.addToHistory(userMessage, greetingMessage);
+      
+      console.log(`👋 Приветствие от ${chatId} (язык: ${clientLanguage})`);
+      return;
+    }
+
     // Проверяем, написал ли клиент "оплатил" или похожие слова
     const paymentKeywords = ['оплатил', 'төледім', 'оплата', 'төлем', 'төледі', 'оплатила', 'перевел', 'перевела'];
     const isPaymentMessage = paymentKeywords.some(keyword => 
@@ -376,13 +407,7 @@ client.on('message', async (message) => {
     );
 
     if (isPaymentMessage) {
-      // Определяем язык сообщения
-      const detectedLanguage = detectLanguage(userMessage);
-      
-      // Получаем информацию о клиенте с сохранением языка
-      const clientData = await getOrCreateClient(chatId, detectedLanguage);
-      
-      // Используем сохраненный язык клиента
+      // Используем уже полученные данные клиента
       const clientLanguage = clientData.language || detectedLanguage;
       
       if (!clientData.hasSentFile) {
