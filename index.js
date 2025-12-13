@@ -461,33 +461,39 @@ client.on('message', async (message) => {
     );
 
     if (isPaymentMessage) {
+      // ВАЖНО: Обновляем данные клиента из БД, чтобы получить актуальное значение hasSentFile
+      await clientData.save(); // Сохраняем возможные изменения
+      const updatedClient = await ClientModel.findOne({ chatId });
+      
       // Используем уже полученные данные клиента
       const clientLanguage = clientData.language || detectedLanguage;
       const clientPhone = clientData.phone || phone;
       
-      if (!clientData.hasSentFile) {
-        // Клиент написал "оплатил", но не отправил файл - просим файл
+      // КРИТИЧЕСКИ ВАЖНО: До тех пор, пока hasSentFile: false, мы НЕ утверждаем оплату
+      // Всегда просим файл, пока он не был отправлен
+      if (!updatedClient.hasSentFile) {
+        // Клиент написал "оплатил", но файл еще не отправлен - просим файл
         const requestFileMessage = clientLanguage === 'ru' 
           ? 'Спасибо! Пожалуйста, отправьте чек (скриншот) оплаты для проверки 🥰'
           : 'Рахмет! Төлем чекін (скриншот) жіберіңізші, тексерейік 🥰';
         await client.sendMessage(chatId, requestFileMessage);
         
         // Сохраняем в историю с phone
-        await clientData.addToHistory(userMessage, requestFileMessage, clientPhone);
+        await updatedClient.addToHistory(userMessage, requestFileMessage, clientPhone);
         
-        console.log(`📋 Запрошен файл от ${chatId} (написал "оплатил" без файла, язык: ${clientLanguage})`);
+        console.log(`📋 Запрошен файл от ${chatId} (написал "оплатил", но hasSentFile: false, язык: ${clientLanguage})`);
         return;
       } else {
-        // Клиент уже отправил файл и написал "оплатил" - говорим что менеджер свяжется
+        // ТОЛЬКО если hasSentFile: true - подтверждаем оплату и говорим что менеджер свяжется
         const managerWillContactMessage = clientLanguage === 'ru'
           ? 'Спасибо! Мы проверяем ваш платеж. Менеджер свяжется с вами в ближайшее время 🥰'
           : 'Рахмет! Төлеміңізді тексеріп жатырмыз. Жақын арада менеджер сізбен байланысады 🥰';
         await client.sendMessage(chatId, managerWillContactMessage);
         
         // Сохраняем в историю с phone
-        await clientData.addToHistory(userMessage, managerWillContactMessage, clientPhone);
+        await updatedClient.addToHistory(userMessage, managerWillContactMessage, clientPhone);
         
-        console.log(`✅ Подтверждена оплата от ${chatId} (файл уже был отправлен, язык: ${clientLanguage})`);
+        console.log(`✅ Подтверждена оплата от ${chatId} (hasSentFile: true, файл был отправлен, язык: ${clientLanguage})`);
         return;
       }
     }
