@@ -339,8 +339,8 @@ client.on('message_create', async (message) => {
 client.on('message', async (message) => {
   try {
     const chat = await message.getChat();
-    // Используем message.from для получения chatId
-    const chatId = message.from;
+    // Используем chat.id._serialized для получения правильного chatId
+    const chatId = chat.id._serialized;
 
     const candidateClient = await ClientModel.findOne({ chatId });
     if (candidateClient && candidateClient.status) {
