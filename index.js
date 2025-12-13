@@ -84,22 +84,47 @@ client.on('disconnected', (reason) => {
 
 // Определение языка сообщения
 function detectLanguage(text) {
+  if (!text || text.trim().length === 0) {
+    return 'kz';
+  }
+  
   // Казахские специфические буквы
   const kazakhLetters = /[әғқңөүұһіӘҒҚҢӨҮҰҺІ]/;
   // Русские буквы
   const russianLetters = /[а-яёА-ЯЁ]/;
   
-  const hasKazakh = kazakhLetters.test(text);
-  const hasRussian = russianLetters.test(text);
+  // Казахские ключевые слова (даже без специфических букв)
+  const kazakhKeywords = [
+    'салем', 'салеметсіз', 'қанша', 'баға', 'төлем', 'доставка', 
+    'жеткізу', 'қалай', 'калай', 'қай', 'қашан', 'қандай', 'иіс', 'исі', 'иси',
+    'рахмет', 'әрине', 'иә', 'жоқ', 'болады', 'бола ма', 'құны',
+    'акция', 'акція', 'сыйлық', 'жеңілдік', 'қайырлы', 'қайырлы күн',
+    'ала', 'аламын', 'ала аламын', 'ше', 'қалаларға', 'басқа'
+  ];
   
-  // Если есть казахские буквы - казахский
-  if (hasKazakh) {
+  const textLower = text.toLowerCase();
+  
+  // Проверяем наличие казахских специфических букв
+  const hasKazakhLetters = kazakhLetters.test(text);
+  
+  // Проверяем наличие казахских ключевых слов
+  const hasKazakhKeywords = kazakhKeywords.some(keyword => 
+    textLower.includes(keyword.toLowerCase())
+  );
+  
+  // Проверяем наличие русских букв
+  const hasRussianLetters = russianLetters.test(text);
+  
+  // Если есть казахские специфические буквы ИЛИ казахские ключевые слова - казахский
+  if (hasKazakhLetters || hasKazakhKeywords) {
     return 'kz';
   }
-  // Если есть русские буквы - русский
-  if (hasRussian) {
+  
+  // Если есть только русские буквы (без казахских признаков) - русский
+  if (hasRussianLetters && !hasKazakhLetters && !hasKazakhKeywords) {
     return 'ru';
   }
+  
   // По умолчанию казахский
   return 'kz';
 }
