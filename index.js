@@ -355,13 +355,13 @@ client.on('message', async (message) => {
       return;
     }
     
-    // Если сообщение из группы, выводим ID группы для настройки
-    if (chat.isGroup) {
-      console.log(`\n📌 ID группы: ${chat.id._serialized}`);
-      console.log(`   Название группы: ${chat.name}`);
-      console.log(`   Скопируйте ID группы в .env файл как GROUP_ID\n`);
-      return;
-    }
+    // // Если сообщение из группы, выводим ID группы для настройки
+    // if (chat.isGroup) {
+    //   console.log(`\n📌 ID группы: ${chat.id._serialized}`);
+    //   console.log(`   Название группы: ${chat.name}`);
+    //   console.log(`   Скопируйте ID группы в .env файл как GROUP_ID\n`);
+    //   return;
+    // }
 
     // Проверяем, есть ли медиа (файл, изображение, видео и т.д.)
     if (message.hasMedia) {
