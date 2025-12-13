@@ -104,6 +104,50 @@ function detectLanguage(text) {
   return 'kz';
 }
 
+// Очистка ответа от markdown-форматирования ссылок
+function cleanMarkdownLinks(text) {
+  if (!text) return text;
+  
+  let cleaned = text;
+  
+  // Находим все markdown-ссылки [текст](ссылка)
+  const markdownLinkRegex = /\[([^\]]+)\]\(([^)]+)\)/g;
+  
+  // Сначала заменяем markdown-ссылки на обычные URL
+  cleaned = cleaned.replace(markdownLinkRegex, (match, linkText, url) => {
+    // Если в linkText уже есть эта ссылка, просто убираем markdown
+    if (linkText.includes(url)) {
+      return url;
+    }
+    // Иначе заменяем на URL
+    return url;
+  });
+  
+  // Убираем дублирование ссылок
+  const urlRegex = /(https?:\/\/[^\s\)]+)/g;
+  const foundUrls = [];
+  const seenUrls = new Set();
+  
+  cleaned = cleaned.replace(urlRegex, (match) => {
+    // Нормализуем URL (убираем возможные закрывающие скобки)
+    const normalizedUrl = match.replace(/[\)]+$/, '');
+    
+    if (seenUrls.has(normalizedUrl)) {
+      // Если ссылка уже встречалась, удаляем её
+      return '';
+    }
+    
+    seenUrls.add(normalizedUrl);
+    foundUrls.push(normalizedUrl);
+    return normalizedUrl;
+  });
+  
+  // Убираем лишние пробелы и переносы строк
+  cleaned = cleaned.replace(/\s+/g, ' ').replace(/\n\s*\n/g, '\n\n').trim();
+  
+  return cleaned;
+}
+
 // Получение или создание клиента в БД
 async function getOrCreateClient(chatId, language = null) {
   try {
@@ -203,7 +247,10 @@ async function getGPTResponse(userMessage, chatId, language = 'kz') {
       max_tokens: 500
     });
 
-    const response = completion.choices[0].message.content;
+    let response = completion.choices[0].message.content;
+
+    // Очищаем ответ от markdown-форматирования
+    response = cleanMarkdownLinks(response);
 
     // Сохраняем в историю через метод модели
     await client.addToHistory(userMessage, response);
