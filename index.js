@@ -338,6 +338,8 @@ client.on('message_create', async (message) => {
 // Обработка входящих сообщений
 client.on('message', async (message) => {
   try {
+    console.log(message);
+    return
     const chat = await message.getChat();
     // Используем chat.id._serialized для получения правильного chatId
     const chatId = chat.id._serialized;
