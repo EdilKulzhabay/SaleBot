@@ -7,6 +7,10 @@ const messageSchema = new mongoose.Schema({
     enum: ['user', 'assistant'],
     required: true
   },
+  phone: {
+    type: String,
+    required: true
+  },
   content: {
     type: String,
     required: true

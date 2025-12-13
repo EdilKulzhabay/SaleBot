@@ -174,14 +174,14 @@ function cleanMarkdownLinks(text) {
 }
 
 // Получение или создание клиента в БД
-async function getOrCreateClient(chatId, language = null) {
+async function getOrCreateClient(chatId, language = null, phone = null) {
   try {
     let client = await ClientModel.findOne({ chatId });
     
     if (!client) {
       // Если язык не указан, определяем по умолчанию казахский
       const defaultLanguage = language || 'kz';
-      client = new ClientModel({ chatId, history: [], language: defaultLanguage });
+      client = new ClientModel({ chatId, history: [], language: defaultLanguage, phone: phone });
       await client.save();
       console.log(`📝 Создан новый клиент: ${chatId} (язык: ${defaultLanguage})`);
     } else if (language && client.language !== language) {
@@ -341,11 +341,9 @@ client.on('message', async (message) => {
     console.log(message);
     
     const chat = await message.getChat();
+    const phone = chat.name.replace(/\D/g, '');
     // Используем chat.id._serialized для получения правильного chatId
-    let chatId = chat.name.replace(/\D/g, '');
-    if (chatId.trim().length === 0) {
-      chatId = message.from;
-    }
+    const chatId = message.from;
 
     const candidateClient = await ClientModel.findOne({ chatId });
     if (candidateClient && candidateClient.status) {
@@ -403,7 +401,7 @@ client.on('message', async (message) => {
     const detectedLanguage = detectLanguage(userMessage);
     
     // Получаем или создаем клиента с сохранением языка
-    const clientData = await getOrCreateClient(chatId, detectedLanguage);
+    const clientData = await getOrCreateClient(chatId, detectedLanguage, phone);
     const clientLanguage = clientData.language || detectedLanguage;
 
     // Проверяем приветствие - ОБЯЗАТЕЛЬНО отвечаем приветственным сообщением
